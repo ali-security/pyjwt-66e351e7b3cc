@@ -399,6 +399,40 @@ class TestPyJWKClient:
         ):
             jwt.decode(token, signing_key, algorithms=[header_alg])
 
+    def test_get_signing_key_from_jwt_rejects_empty_hmac_jwk(self):
+        # GHSA-pxh4-856f-4h89: a JWKS endpoint serving an oct key with an
+        # empty "k" must not yield a signing key, otherwise a token whose
+        # HMAC was forged with an empty secret verifies under that key.
+        import hashlib
+        import hmac
+
+        with open(key_path("jwk_hmac.json")) as keyfile:
+            valid_jwk = json.load(keyfile)
+        empty_jwk = {
+            "kty": "oct",
+            "k": "",
+            "kid": "empty",
+            "alg": "HS256",
+            "use": "sig",
+        }
+        response = {"keys": [empty_jwk, valid_jwk]}
+
+        header = {"alg": "HS256", "typ": "JWT", "kid": "empty"}
+        signing_input = b".".join(
+            [
+                base64url_encode(json.dumps(header, separators=(",", ":")).encode()),
+                base64url_encode(json.dumps({"sub": "attacker"}).encode()),
+            ]
+        )
+        signature = hmac.new(b"", signing_input, hashlib.sha256).digest()
+        token = b".".join([signing_input, base64url_encode(signature)]).decode()
+
+        url = "https://dev-87evx9ru.auth0.com/.well-known/jwks.json"
+        jwks_client = PyJWKClient(url)
+        with mocked_first_call_wrong_kid_second_call_correct_kid(response, response):
+            with pytest.raises(PyJWKClientError, match="Unable to find a signing key"):
+                jwks_client.get_signing_key_from_jwt(token)
+
     def test_get_signing_key_from_jwt(self):
         token = "eyJ0eXAiOiJKV1QiLCJhbGciOiJSUzI1NiIsImtpZCI6Ik5FRTFRVVJCT1RNNE16STVSa0ZETlRZeE9UVTFNRGcyT0Rnd1EwVXpNVGsxUWpZeVJrUkZRdyJ9.eyJpc3MiOiJodHRwczovL2Rldi04N2V2eDlydS5hdXRoMC5jb20vIiwic3ViIjoiYVc0Q2NhNzl4UmVMV1V6MGFFMkg2a0QwTzNjWEJWdENAY2xpZW50cyIsImF1ZCI6Imh0dHBzOi8vZXhwZW5zZXMtYXBpIiwiaWF0IjoxNTcyMDA2OTU0LCJleHAiOjE1NzIwMDY5NjQsImF6cCI6ImFXNENjYTc5eFJlTFdVejBhRTJINmtEME8zY1hCVnRDIiwiZ3R5IjoiY2xpZW50LWNyZWRlbnRpYWxzIn0.PUxE7xn52aTCohGiWoSdMBZGiYAHwE5FYie0Y1qUT68IHSTXwXVd6hn02HTah6epvHHVKA2FqcFZ4GGv5VTHEvYpeggiiZMgbxFrmTEY0csL6VNkX1eaJGcuehwQCRBKRLL3zKmA5IKGy5GeUnIbpPHLHDxr-GXvgFzsdsyWlVQvPX2xjeaQ217r2PtxDeqjlf66UYl6oY6AqNS8DH3iryCvIfCcybRZkc_hdy-6ZMoKT6Piijvk_aXdm7-QQqKJFHLuEqrVSOuBqqiNfVrG27QzAPuPOxvfXTVLXL2jek5meH6n-VWgrBdoMFH93QEszEDowDAEhQPHVs0xj7SIzA"
         url = "https://dev-87evx9ru.auth0.com/.well-known/jwks.json"
